@@ -115,6 +115,10 @@ class ImageCollection:
     original: List[np.ndarray] | None
     components: List[List[np.ndarray]] | None
     mask: List[np.ndarray] | None = None
+    # Component order (by power) used to build the colored maps; None when
+    # unknown. Consumers (e.g. the DigitalMicrograph bridge) use it to keep
+    # spectra/loadings/naming consistent with the GUI display order.
+    order: List[int] | None = None
 
 
 @dataclass

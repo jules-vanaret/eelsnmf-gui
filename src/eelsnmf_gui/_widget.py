@@ -53,6 +53,14 @@ from ._analysis import (  # noqa: F401  (re-exported for tests)
     order_by_power,
     summary_rows,
 )
+from ._dm import (
+    DmBridgeAdapter,
+    DmSettings,
+    SI_FILENAME,
+    default_import_root,
+    new_import_dir,
+    results_to_bundle,
+)
 from ._export import (
     export_edge_contributions_summary_to_csv,
     export_edges_by_label_to_csv,
@@ -308,6 +316,7 @@ class EELSProcessingWidget(QWidget):
         debug: bool = False,
         pre_mode: bool = True,
         joint_mode: bool = True,
+        dm_mode: bool = False,
     ):
         super().__init__()
         self.debug = debug
@@ -319,6 +328,13 @@ class EELSProcessingWidget(QWidget):
         # Otherwise the "Process folders" controls are hidden and individual
         # processing is forced.
         self.joint_mode = joint_mode
+        # In dm_mode the Data Input section gains a "Pull SI from DM" row and
+        # a DigitalMicrograph panel (connection, push results) is added.
+        self.dm_mode = dm_mode
+        self._dm = None
+        self._dm_settings = DmSettings()
+        self._dm_source: dict | None = None
+        self._dm_pending_import: str | None = None
 
         # Initialize parameter values
         self.e0 = 300.0  # keV
@@ -370,6 +386,9 @@ class EELSProcessingWidget(QWidget):
 
         self._load_settings()
 
+        if self.dm_mode:
+            self._dm_init_controller()
+
         if not self.joint_mode:
             # Joint processing is not accessible: force individual-only.
             self.process_joint = False
@@ -407,6 +426,15 @@ class EELSProcessingWidget(QWidget):
             )
         )
         input_layout.addLayout(folder_layout)
+
+        if self.dm_mode:
+            dm_row = QHBoxLayout()
+            self.dm_label = QLabel("DigitalMicrograph: not connected")
+            self.dm_pull_button = QPushButton("Pull SI from DM")
+            self.dm_pull_button.clicked.connect(self._dm_pull)
+            dm_row.addWidget(self.dm_label)
+            dm_row.addWidget(self.dm_pull_button)
+            input_layout.addLayout(dm_row)
 
         input_group.setLayout(input_layout)
         left_column_layout.addWidget(input_group)
@@ -1063,6 +1091,9 @@ class EELSProcessingWidget(QWidget):
         toggle_row.addWidget(self.log_toggle_button)
         middle_column_layout.addLayout(toggle_row)
 
+        if self.dm_mode:
+            self._build_dm_panel(left_column_layout)
+
         left_widget = QWidget()
         left_widget.setLayout(left_column_layout)
 
@@ -1392,6 +1423,171 @@ class EELSProcessingWidget(QWidget):
             ", ".join(restored) if restored else "nothing",
             ", ".join(missing) if missing else "none",
         )
+
+    # ------------------------------------------------------------------
+    # DigitalMicrograph integration (dm_mode only)
+    # ------------------------------------------------------------------
+
+    def _dm_init_controller(self):
+        settings = QSettings("eelsnmf-gui", "eelsnmf-gui")
+        self._dm_settings = DmSettings(
+            port=settings.value("dm/port", 8522, type=int),
+            token_path=settings.value("dm/token_path", "", type=str),
+            import_root=settings.value("dm/import_root", "", type=str),
+            auto_push=settings.value("dm/auto_push", False, type=bool),
+            auto_connect=settings.value("dm/auto_connect", self.dm_mode, type=bool),
+        )
+        try:
+            self._dm = DmBridgeAdapter(self._dm_settings)
+        except ImportError as exc:
+            self._dm = None
+            self.dm_label.setText(f"DigitalMicrograph: pydmbridge missing ({exc})")
+            return
+        self._dm.stateChanged.connect(self._dm_on_state)
+        self._dm.failed.connect(self._dm_on_failed)
+        self._dm.logged.connect(
+            lambda msg: self._logger.info("[DM] %s", msg)
+            if self._logger is not None
+            else None
+        )
+        self._dm.saved.connect(self._dm_on_saved)
+        if self._dm_settings.auto_connect:
+            self._dm.test_connection()
+
+    def _dm_on_state(self, state: str, detail: str = ""):
+        if not hasattr(self, "dm_label"):
+            return
+        labels = {
+            "ready": "connected",
+            "busy": "busy",
+            "error": "error",
+            "disconnected": "not connected",
+        }
+        text = "DigitalMicrograph: " + labels.get(state, state)
+        if detail and state in ("ready", "error"):
+            text += f" - {detail}"
+        self.dm_label.setText(text)
+        self.dm_status_label.setText(text)
+        busy = state == "busy"
+        self.dm_pull_button.setEnabled(not busy)
+        self.dm_test_button.setEnabled(not busy)
+        self._dm_update_push_button()
+
+    def _dm_on_failed(self, operation: str, message: str):
+        self._set_status(f"Error: [DM] {message}")
+
+    def _dm_update_push_button(self):
+        if not hasattr(self, "dm_push_button"):
+            return
+        ready = (
+            self._dm is not None
+            and self._dm.state == "ready"
+            and not self._dm.is_busy
+        )
+        has_result = self._last_results is not None and self._dm_source is not None
+        self.dm_push_button.setEnabled(ready and has_result)
+
+    def _dm_test_connection(self):
+        if self._dm is not None:
+            self._dm.test_connection()
+
+    def _dm_pull(self):
+        if self._dm is None:
+            return
+        import_root = self._dm_settings.import_root or default_import_root("")
+        target_dir = new_import_dir(import_root)
+        self._dm_pending_import = target_dir
+        self._dm.save_image(os.path.join(target_dir, SI_FILENAME))
+
+    def _dm_on_saved(self, header: dict):
+        self._dm_source = {
+            "id": header.get("image_id"),
+            "name": header.get("name", ""),
+            "dims": header.get("dims") or [],
+        }
+        if self._dm_pending_import:
+            self._dm_load_import(self._dm_pending_import)
+            self._dm_pending_import = None
+
+    def _dm_load_import(self, import_dir: str):
+        """Register the pulled SI exactly like a manually selected folder."""
+        self._loaded_deco = None
+        self.source_folders = [import_dir]
+        self.source_folder = import_dir
+        self._create_session()
+        shown = (
+            f"...{import_dir[-40:]}" if len(import_dir) > 40 else import_dir
+        )
+        self.folder_label.setText(shown)
+        name = (self._dm_source or {}).get("name", "")
+        self._set_status(f"SI pulled from DM: {name}" if name else "SI pulled from DM")
+        self._update_processing_mode_availability()
+        self._dm_update_push_button()
+
+    def _dm_selected_result(self):
+        """The ProcessingResult matching the model selected in the combo."""
+        results = self._last_results
+        if results is None:
+            return None
+        deco = self.model_combo.currentData()
+        if deco is not None and results.joint is not None and deco is results.deco_joint:
+            return results.joint
+        for individual in results.individual:
+            if individual.deco is deco:
+                return individual
+        if len(results.individual) == 1:
+            return results.individual[0]
+        return results.joint
+
+    def _dm_push(self):
+        if self._dm is None:
+            return
+        result = self._dm_selected_result()
+        if result is None:
+            self._set_status("Error: Run processing first")
+            return
+        bundle, warnings = results_to_bundle(
+            result,
+            source_name=(self._dm_source or {}).get("name", ""),
+            source_dims=(self._dm_source or {}).get("dims"),
+        )
+        for warning in warnings:
+            self._logger.warning("[DM] %s", warning)
+        source_id = (self._dm_source or {}).get("id")
+        self._dm.deliver(bundle, copy_tags_from=source_id)
+
+    def _dm_auto_push_toggled(self, checked: bool):
+        self._dm_settings.auto_push = bool(checked)
+        settings = QSettings("eelsnmf-gui", "eelsnmf-gui")
+        settings.setValue("dm/auto_push", bool(checked))
+
+    def _dm_maybe_auto_push(self):
+        if self.dm_mode and self._dm is not None and self._dm_settings.auto_push:
+            self._dm_push()
+
+    def _build_dm_panel(self, left_column_layout):
+        dm_group = QGroupBox("DigitalMicrograph")
+        dm_layout = QVBoxLayout()
+        status_row = QHBoxLayout()
+        self.dm_status_label = QLabel("not connected")
+        self.dm_test_button = QPushButton("Test connection")
+        self.dm_test_button.clicked.connect(self._dm_test_connection)
+        status_row.addWidget(self.dm_status_label)
+        status_row.addWidget(self.dm_test_button)
+        dm_layout.addLayout(status_row)
+        self.dm_push_button = QPushButton("Push results to DM")
+        self.dm_push_button.clicked.connect(self._dm_push)
+        self.dm_push_button.setEnabled(False)
+        dm_layout.addWidget(self.dm_push_button)
+        self.dm_auto_push_checkbox = QCheckBox(
+            "Push results to DM automatically after each run"
+        )
+        self.dm_auto_push_checkbox.setChecked(self._dm_settings.auto_push)
+        self.dm_auto_push_checkbox.toggled.connect(self._dm_auto_push_toggled)
+        dm_layout.addWidget(self.dm_auto_push_checkbox)
+        dm_group.setLayout(dm_layout)
+        left_column_layout.addWidget(dm_group)
+        self.dm_status_label.setText("not connected")
 
     def _create_session(self):
         """(Re)create the processing session for the selected folders."""
@@ -2673,6 +2869,13 @@ class EELSProcessingWidget(QWidget):
         settings.setValue("saving/summary_plot", self.save_summary_plot)
         settings.setValue("saving/edges_csv", self.save_excel)
 
+        if self.dm_mode and self._dm_settings is not None:
+            settings.setValue("dm/port", self._dm_settings.port)
+            settings.setValue("dm/token_path", self._dm_settings.token_path)
+            settings.setValue("dm/import_root", self._dm_settings.import_root)
+            settings.setValue("dm/auto_push", self._dm_settings.auto_push)
+            settings.setValue("dm/auto_connect", self._dm_settings.auto_connect)
+
         settings.setValue("edges/ranges", self._get_ranges_list())
         settings.setValue("edges/fixed_weights", self._fixed_weight_rows())
 
@@ -2775,6 +2978,8 @@ class EELSProcessingWidget(QWidget):
     def closeEvent(self, event):
         self._restore_logging()
         self._cleanup_thread("widget close")
+        if self._dm is not None:
+            self._dm.close()
         super().closeEvent(event)
 
     def _ensure_pickle_dir(self) -> "str | None":
@@ -3162,6 +3367,7 @@ class EELSProcessingWidget(QWidget):
         if fig is not None and self.show_summary_plot:
             plt.show(block=False)
         self._set_status("Ready")
+        self._dm_maybe_auto_push()
 
     def _export_run_results(self, results):
         """Write every checked output of *results* to the results folder."""

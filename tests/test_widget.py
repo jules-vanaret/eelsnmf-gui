@@ -1050,3 +1050,18 @@ def test_session_config_rejects_foreign_files(qtbot, tmp_path):
     assert "Error:" in widget.status_label.text()
     # Parameters are untouched.
     assert widget.e0 == widget.e0_spinbox.value()
+
+
+def test_dm_mode_adds_dm_controls(qtbot, _isolated_settings):
+    widget = EELSProcessingWidget(dm_mode=True)
+    qtbot.addWidget(widget)
+    assert widget.dm_label.text().startswith("DigitalMicrograph")
+    assert widget.dm_pull_button.text() == "Pull SI from DM"
+    assert widget.dm_status_label.text() == "not connected"
+    assert widget.dm_push_button.isEnabled() is False
+
+
+def test_default_mode_has_no_dm_controls(qtbot, _isolated_settings):
+    widget = EELSProcessingWidget()
+    qtbot.addWidget(widget)
+    assert not hasattr(widget, "dm_pull_button")

@@ -1,0 +1,125 @@
+"""Tests for the DigitalMicrograph integration (eelsnmf_gui._dm)."""
+
+from types import SimpleNamespace
+
+import numpy as np
+
+from eelsnmf_gui._dm import (
+    DmSettings,
+    default_import_root,
+    deploy,
+    new_import_dir,
+    results_to_bundle,
+    settings_from_deployment,
+)
+from eelsnmf_gui._results import (
+    EdgeCollection,
+    EdgeSeries,
+    ImageCollection,
+    ProcessingResult,
+)
+
+
+def make_result(nch=8, ny=6, nx=8, n_comp=2, order=None):
+    deco = SimpleNamespace(
+        W=np.arange(nch * n_comp, dtype=np.float32).reshape(nch, n_comp),
+        H=np.arange(n_comp * ny * nx, dtype=np.float32).reshape(n_comp, ny * nx),
+        energy_axis=np.linspace(100.0, 107.0, nch),
+    )
+    original = np.zeros((ny, nx), dtype=np.float32)
+    return ProcessingResult(
+        images=ImageCollection(
+            mixed=[np.zeros((ny, nx, 3))],
+            original=[original],
+            components=[[np.zeros((ny, nx, 3))] for _ in range(n_comp)],
+            mask=None,
+            order=order,
+        ),
+        edges=EdgeCollection(
+            combined=EdgeSeries(
+                x=np.arange(4.0),
+                raw=[np.arange(4.0)],
+                smoothed=[np.arange(4.0)],
+                norm=[np.arange(4.0)],
+            ),
+            by_label={},
+        ),
+        pixel_scale=0.5,
+        energy_axis=deco.energy_axis,
+        list_keys=["k1"],
+        W=deco.W.copy(),
+        deco=deco,
+    )
+
+
+def test_results_to_bundle_maps_spectra_and_loadings():
+    result = make_result(order=[1, 0])
+    bundle, warnings = results_to_bundle(
+        result, source_name="My SI", source_dims=[
+            {"origin": 0.0, "scale": 2.0, "unit": "nm"},
+            {"origin": 0.0, "scale": 2.0, "unit": "nm"},
+        ]
+    )
+    assert warnings == []
+    assert len(bundle.images) == 4
+    spec0, spec1, load0, load1 = bundle.images
+    np.testing.assert_array_equal(spec0.data, result.deco.W[:, 1])
+    np.testing.assert_array_equal(spec1.data, result.deco.W[:, 0])
+    assert spec0.dims[0].unit == "eV" and abs(spec0.dims[0].scale - 1.0) < 1e-9
+    np.testing.assert_array_equal(load0.data, result.deco.H[1].reshape(6, 8))
+    assert load0.dims[0].scale == 2.0 and load0.dims[0].unit == "nm"
+    assert spec0.tags == {"EELSNMF:Component Index": 1}
+    assert "My SI" in spec0.name and "My SI" in load1.name
+    wire = bundle.to_wire()
+    assert len(__import__("pydmbridge").dm.Bundle.from_wire(wire).images) == 4
+
+
+def test_results_to_bundle_defaults_to_deco_order():
+    result = make_result(order=None)
+    bundle, _ = results_to_bundle(result)
+    np.testing.assert_array_equal(bundle.images[0].data, result.deco.W[:, 0])
+
+
+def test_results_to_bundle_skips_loadings_when_masked():
+    result = make_result()
+    result.deco.H = result.deco.H[:, :24]  # masked pixels: flat rows != ny*nx
+    bundle, warnings = results_to_bundle(result)
+    assert len(warnings) == 1 and "mask" in warnings[0].lower()
+    assert len(bundle.images) == 2  # spectra only
+
+
+def test_dm_settings_ignores_unknown_keys():
+    settings = DmSettings.from_dict({"port": 9999, "future_flag": True})
+    assert settings.port == 9999
+    assert not hasattr(settings, "future_flag")
+
+
+def test_settings_from_deployment(tmp_path):
+    deploy_dir = tmp_path / "dmbridge"
+    deploy_dir.mkdir()
+    (deploy_dir / "bridge_config.json").write_text(
+        '{"port": 8523, "token_file": "C:/t/tok", "session_dir": "C:/s"}'
+    )
+    values = settings_from_deployment(str(deploy_dir))
+    assert values["port"] == 8523
+    assert values["token_path"] == "C:/t/tok"
+
+
+def test_new_import_dir_is_timestamped_and_unique(tmp_path):
+    import_root = default_import_root(str(tmp_path))
+    first = new_import_dir(import_root)
+    second = new_import_dir(import_root)
+    assert first.startswith(import_root)
+    assert first != second
+
+
+def test_deploy_configures_gui_autostart(tmp_path):
+    target = tmp_path / "dmbridge"
+    paths = deploy(str(target))
+    assert (target / "start_bridge.py").exists()
+    assert (target / "start_bridge.s").exists()
+    import json
+
+    config = json.loads((target / "bridge_config.json").read_text())
+    assert config["spawn_cmd"][1:4] == ["-m", "eelsnmf_gui.cli", "--dm"]
+    assert len(paths) > 5
