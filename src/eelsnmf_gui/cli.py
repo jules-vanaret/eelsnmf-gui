@@ -51,6 +51,16 @@ def _parse_args(argv=None):
             "starts in GMS, then exit without opening the GUI."
         ),
     )
+    parser.add_argument(
+        "--dm-dir",
+        default="",
+        metavar="DIR",
+        help=(
+            "use the bridge deployed in DIR: the GUI takes port/token "
+            "from its bridge_config.json. Written into the GMS launcher "
+            "by --dm-deploy; you normally never pass it by hand."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -66,6 +76,10 @@ def main(argv=None) -> None:
             "start_bridge.s in GMS - the GUI opens by itself."
         )
         return
+    if args.dm_dir:
+        from ._dm import remember_deployment
+
+        remember_deployment(args.dm_dir)
     app = QApplication.instance() or QApplication([])
     widget = EELSProcessingWidget(
         debug=False, pre_mode=args.pre, joint_mode=args.joint, dm_mode=args.dm

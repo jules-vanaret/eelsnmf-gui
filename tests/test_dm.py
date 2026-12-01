@@ -98,11 +98,23 @@ def test_settings_from_deployment(tmp_path):
     deploy_dir = tmp_path / "dmbridge"
     deploy_dir.mkdir()
     (deploy_dir / "bridge_config.json").write_text(
-        '{"port": 8523, "token_file": "C:/t/tok", "session_dir": "C:/s"}'
+        '{"port": 8523, "token_file": "C:/t/tok", "session_dir": "C:/s",'
+        ' "import_root": "C:/s/imports"}'
     )
     values = settings_from_deployment(str(deploy_dir))
     assert values["port"] == 8523
     assert values["token_path"] == "C:/t/tok"
+    assert values["import_root"] == "C:/s/imports"
+
+
+def test_resolve_deployment_settings_none_when_config_missing(tmp_path):
+    from eelsnmf_gui._dm import resolve_deployment_settings
+
+    assert resolve_deployment_settings(str(tmp_path / "nope")) is None
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "bridge_config.json").write_text("{not json")
+    assert resolve_deployment_settings(str(broken)) is None
 
 
 def test_new_import_dir_is_timestamped_and_unique(tmp_path):
@@ -122,4 +134,5 @@ def test_deploy_configures_gui_autostart(tmp_path):
 
     config = json.loads((target / "bridge_config.json").read_text())
     assert config["spawn_cmd"][1:4] == ["-m", "eelsnmf_gui.cli", "--dm"]
+    assert config["spawn_cmd"][-2:] == ["--dm-dir", str(target)]
     assert len(paths) > 5

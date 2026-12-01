@@ -59,6 +59,7 @@ from ._dm import (
     SI_FILENAME,
     default_import_root,
     new_import_dir,
+    resolve_deployment_settings,
     results_to_bundle,
 )
 from ._export import (
@@ -1430,10 +1431,32 @@ class EELSProcessingWidget(QWidget):
 
     def _dm_init_controller(self):
         settings = QSettings("eelsnmf-gui", "eelsnmf-gui")
+        # The deployment (written by --dm-deploy) is authoritative for the
+        # connection: its token file is the one the DM-side bridge actually
+        # uses. QSettings only carry UI prefs and the manual/advanced
+        # fallback when no deployment is known.
+        deploy_dir = settings.value("dm/deploy_dir", "", type=str)
+        port = settings.value("dm/port", 8522, type=int)
+        token_path = settings.value("dm/token_path", "", type=str)
+        import_root = settings.value("dm/import_root", "", type=str)
+        self._dm_deploy_hint = ""
+        if deploy_dir:
+            resolved = resolve_deployment_settings(deploy_dir)
+            if resolved is not None:
+                port = resolved["port"]
+                token_path = resolved["token_path"]
+                import_root = resolved["import_root"] or import_root
+                settings.setValue("dm/port", port)
+                settings.setValue("dm/token_path", token_path)
+            else:
+                self._dm_deploy_hint = (
+                    f" - no bridge_config.json in {deploy_dir}"
+                    " (re-run '--dm-deploy')"
+                )
         self._dm_settings = DmSettings(
-            port=settings.value("dm/port", 8522, type=int),
-            token_path=settings.value("dm/token_path", "", type=str),
-            import_root=settings.value("dm/import_root", "", type=str),
+            port=port,
+            token_path=token_path,
+            import_root=import_root,
             auto_push=settings.value("dm/auto_push", False, type=bool),
             auto_connect=settings.value("dm/auto_connect", self.dm_mode, type=bool),
         )
@@ -1466,6 +1489,9 @@ class EELSProcessingWidget(QWidget):
         text = "DigitalMicrograph: " + labels.get(state, state)
         if detail and state in ("ready", "error"):
             text += f" - {detail}"
+        if getattr(self, "_dm_deploy_hint", ""):
+            text += self._dm_deploy_hint
+            self._dm_deploy_hint = ""
         self.dm_label.setText(text)
         self.dm_status_label.setText(text)
         busy = state == "busy"

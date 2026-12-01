@@ -77,13 +77,42 @@ class DmSettings:
 
 
 def settings_from_deployment(deploy_dir: str) -> Dict[str, Any]:
-    """Read {port, token_path, session_dir} from a deployed bridge folder."""
+    """Read {port, token_path, session_dir, import_root} from a deployed
+    bridge folder (``bridge_config.json``)."""
     with open(os.path.join(deploy_dir, "bridge_config.json"), encoding="utf-8") as fh:
         config = json.load(fh)
     return {
         "port": int(config.get("port", 8522)),
         "token_path": str(config.get("token_file", "")),
         "session_dir": str(config.get("session_dir", "")),
+        "import_root": str(config.get("import_root", "")),
+    }
+
+
+def remember_deployment(deploy_dir: str) -> None:
+    """Record the deployment folder the GUI takes its connection settings
+    from (the ``--dm-dir`` value written into the launcher by --dm-deploy;
+    read back by the widget at startup through QSettings)."""
+    from qtpy.QtCore import QSettings
+
+    QSettings("eelsnmf-gui", "eelsnmf-gui").setValue(
+        "dm/deploy_dir", os.path.abspath(deploy_dir)
+    )
+
+
+def resolve_deployment_settings(deploy_dir: str) -> Optional[Dict[str, Any]]:
+    """Connection settings {port, token_path, import_root} from a deployed
+    bridge folder, or None when its ``bridge_config.json`` is missing or
+    unreadable. The deployment is authoritative: its token file is the one
+    the DM-side bridge actually uses."""
+    try:
+        values = settings_from_deployment(deploy_dir)
+    except (OSError, ValueError):
+        return None
+    return {
+        "port": values["port"],
+        "token_path": values["token_path"],
+        "import_root": values["import_root"],
     }
 
 
@@ -115,7 +144,16 @@ def deploy(target_dir: str, *, port: int = 8522, gui_cmd: Optional[List[str]] = 
     from pydmbridge import install_remote_scripts
 
     if gui_cmd is None:
-        gui_cmd = [_gui_python(), "-m", "eelsnmf_gui.cli", "--dm"]
+        # --dm-dir makes the auto-launched GUI take port/token from this
+        # deployment's bridge_config.json (the freshly generated token) -
+        # without it a fresh PC has no token configured and the bridge
+        # rejects the connection ("Token mismatch").
+        gui_cmd = [
+            _gui_python(),
+            "-m", "eelsnmf_gui.cli",
+            "--dm",
+            "--dm-dir", os.path.abspath(target_dir),
+        ]
     session_dir = os.path.join(target_dir, "sessions")
     return install_remote_scripts(
         target_dir,

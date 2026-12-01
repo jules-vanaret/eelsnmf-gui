@@ -1061,6 +1061,52 @@ def test_dm_mode_adds_dm_controls(qtbot, _isolated_settings):
     assert widget.dm_push_button.isEnabled() is False
 
 
+def test_dm_mode_takes_token_from_deployment(qtbot, _isolated_settings, tmp_path):
+    import json
+
+    from qtpy.QtCore import QSettings
+
+    from eelsnmf_gui._dm import remember_deployment
+
+    deploy_dir = tmp_path / "dmbridge"
+    deploy_dir.mkdir()
+    config = {
+        "port": 8531,
+        "token_file": str(deploy_dir / "bridge_token"),
+        "session_dir": str(deploy_dir / "sessions"),
+        "import_root": str(deploy_dir / "sessions" / "imports"),
+    }
+    (deploy_dir / "bridge_config.json").write_text(json.dumps(config))
+    remember_deployment(str(deploy_dir))
+    try:
+        widget = EELSProcessingWidget(dm_mode=True)
+        qtbot.addWidget(widget)
+        assert widget._dm_settings.token_path == str(deploy_dir / "bridge_token")
+        assert widget._dm_settings.port == 8531
+        assert widget._dm_settings.import_root == str(
+            deploy_dir / "sessions" / "imports"
+        )
+    finally:
+        QSettings("eelsnmf-gui", "eelsnmf-gui").clear()
+
+
+def test_dm_mode_without_deployment_keeps_manual_settings(qtbot, _isolated_settings):
+    from qtpy.QtCore import QSettings
+
+    from eelsnmf_gui._dm import remember_deployment
+
+    missing = "/definitely/not/a/deployment"
+    remember_deployment(missing)
+    try:
+        widget = EELSProcessingWidget(dm_mode=True)
+        qtbot.addWidget(widget)
+        assert widget._dm_settings.token_path == ""
+        assert widget._dm_settings.port == 8522
+        assert "no bridge_config.json" in getattr(widget, "_dm_deploy_hint", "")
+    finally:
+        QSettings("eelsnmf-gui", "eelsnmf-gui").clear()
+
+
 def test_default_mode_has_no_dm_controls(qtbot, _isolated_settings):
     widget = EELSProcessingWidget()
     qtbot.addWidget(widget)
