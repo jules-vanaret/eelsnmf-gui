@@ -21,8 +21,12 @@ from eelsnmf_gui._results import (
 
 
 def make_result(nch=8, ny=6, nx=8, n_comp=2, order=None):
+    W = np.arange(nch * n_comp, dtype=np.float32).reshape(nch, n_comp)
     deco = SimpleNamespace(
-        W=np.arange(nch * n_comp, dtype=np.float32).reshape(nch, n_comp),
+        # Spectral basis: 2*identity, so the component spectra G @ W are
+        # 2 * W and a regression to raw W columns is caught.
+        G=(2.0 * np.eye(nch)).astype(np.float32),
+        W=W,
         H=np.arange(n_comp * ny * nx, dtype=np.float32).reshape(n_comp, ny * nx),
         energy_axis=np.linspace(100.0, 107.0, nch),
     )
@@ -63,8 +67,9 @@ def test_results_to_bundle_maps_spectra_and_loadings():
     assert warnings == []
     assert len(bundle.images) == 4
     spec0, spec1, load0, load1 = bundle.images
-    np.testing.assert_array_equal(spec0.data, result.deco.W[:, 1])
-    np.testing.assert_array_equal(spec1.data, result.deco.W[:, 0])
+    # Component spectra are G @ W columns (= 2 * W here), not raw W.
+    np.testing.assert_array_equal(spec0.data, 2.0 * result.deco.W[:, 1])
+    np.testing.assert_array_equal(spec1.data, 2.0 * result.deco.W[:, 0])
     assert spec0.dims[0].unit == "eV" and abs(spec0.dims[0].scale - 1.0) < 1e-9
     np.testing.assert_array_equal(load0.data, result.deco.H[1].reshape(6, 8))
     assert load0.dims[0].scale == 2.0 and load0.dims[0].unit == "nm"
@@ -77,7 +82,7 @@ def test_results_to_bundle_maps_spectra_and_loadings():
 def test_results_to_bundle_defaults_to_deco_order():
     result = make_result(order=None)
     bundle, _ = results_to_bundle(result)
-    np.testing.assert_array_equal(bundle.images[0].data, result.deco.W[:, 0])
+    np.testing.assert_array_equal(bundle.images[0].data, 2.0 * result.deco.W[:, 0])
 
 
 def test_results_to_bundle_skips_loadings_when_masked():

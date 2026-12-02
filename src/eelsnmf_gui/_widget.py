@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import pickle
+import shutil
 import sys
 from functools import partial
 from types import SimpleNamespace
@@ -336,6 +337,7 @@ class EELSProcessingWidget(QWidget):
         self._dm_settings = DmSettings()
         self._dm_source: dict | None = None
         self._dm_pending_import: str | None = None
+        self._dm_import_dirs: list[str] = []
 
         # Initialize parameter values
         self.e0 = 300.0  # keV
@@ -990,6 +992,11 @@ class EELSProcessingWidget(QWidget):
         middle_column_layout.addWidget(viz_group)
         self.viz_group = viz_group
 
+        if self.dm_mode:
+            # Between the visualization and export sections: the natural
+            # flow is pull -> process -> visualize -> push -> export.
+            self._build_dm_panel(middle_column_layout)
+
         # Export Options Section: outputs are produced on demand from the
         # decos kept in memory after a run (or from a loaded deco).
         save_group = QGroupBox("Export")
@@ -1091,9 +1098,6 @@ class EELSProcessingWidget(QWidget):
         toggle_row.addStretch()
         toggle_row.addWidget(self.log_toggle_button)
         middle_column_layout.addLayout(toggle_row)
-
-        if self.dm_mode:
-            self._build_dm_panel(left_column_layout)
 
         left_widget = QWidget()
         left_widget.setLayout(left_column_layout)
@@ -1450,8 +1454,7 @@ class EELSProcessingWidget(QWidget):
                 settings.setValue("dm/token_path", token_path)
             else:
                 self._dm_deploy_hint = (
-                    f" - no bridge_config.json in {deploy_dir}"
-                    " (re-run '--dm-deploy')"
+                    " - no bridge config (re-run '--dm-deploy')"
                 )
         self._dm_settings = DmSettings(
             port=port,
@@ -1488,8 +1491,8 @@ class EELSProcessingWidget(QWidget):
             "disconnected": "not connected",
         }
         text = "DigitalMicrograph: " + labels.get(state, state)
-        if detail and state in ("ready", "error"):
-            text += f" - {detail}"
+        # State word only: long details (paths, file names) next to the
+        # buttons distort the GUI width; they reach the log via on_log.
         if getattr(self, "_dm_deploy_hint", ""):
             text += self._dm_deploy_hint
             self._dm_deploy_hint = ""
@@ -1523,6 +1526,7 @@ class EELSProcessingWidget(QWidget):
             return
         import_root = self._dm_settings.import_root or default_import_root("")
         target_dir = new_import_dir(import_root)
+        self._dm_import_dirs.append(target_dir)
         self._dm_pending_import = target_dir
         self._dm.save_image(os.path.join(target_dir, SI_FILENAME))
 
@@ -1542,12 +1546,9 @@ class EELSProcessingWidget(QWidget):
         self.source_folders = [import_dir]
         self.source_folder = import_dir
         self._create_session()
-        shown = (
-            f"...{import_dir[-40:]}" if len(import_dir) > 40 else import_dir
-        )
-        self.folder_label.setText(shown)
         name = (self._dm_source or {}).get("name", "")
-        self._set_status(f"SI pulled from DM: {name}" if name else "SI pulled from DM")
+        self.folder_label.setText(f"DM: {name}" if name else "DM: SI")
+        self._set_status("SI pulled from DM")
         self._update_processing_mode_availability()
         self._dm_update_push_button()
 
@@ -1600,7 +1601,7 @@ class EELSProcessingWidget(QWidget):
         if self.dm_mode and self._dm is not None and self._dm_settings.auto_push:
             self._dm_push()
 
-    def _build_dm_panel(self, left_column_layout):
+    def _build_dm_panel(self, parent_layout):
         dm_group = QGroupBox("DigitalMicrograph")
         dm_layout = QVBoxLayout()
         status_row = QHBoxLayout()
@@ -1621,7 +1622,7 @@ class EELSProcessingWidget(QWidget):
         self.dm_auto_push_checkbox.toggled.connect(self._dm_auto_push_toggled)
         dm_layout.addWidget(self.dm_auto_push_checkbox)
         dm_group.setLayout(dm_layout)
-        left_column_layout.addWidget(dm_group)
+        parent_layout.addWidget(dm_group)
         self.dm_status_label.setText("not connected")
 
     def _create_session(self):
@@ -3022,6 +3023,11 @@ class EELSProcessingWidget(QWidget):
             if self._dm.state == "ready" and not self._dm.is_busy:
                 self._dm.shutdown_remote()
             self._dm.close()
+        # The DM pulls are temporary working copies of the SI; the results
+        # live in memory (and in the user's own exports), so delete them.
+        for import_dir in self._dm_import_dirs:
+            shutil.rmtree(import_dir, ignore_errors=True)
+        self._dm_import_dirs = []
         super().closeEvent(event)
 
     def _ensure_pickle_dir(self) -> "str | None":

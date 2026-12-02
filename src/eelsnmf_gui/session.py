@@ -244,10 +244,21 @@ class Session:
     def preprocessed(self) -> PreprocessedData:
         """Load and preprocess all SIs (cached until parameters change)."""
         if self._pre is None:
-            self._log(
-                f"Preprocessing {len(self._folders)} folder(s) with median "
-                f"filter size {self._median_filter_size}..."
+            # The loader is a functools.partial carrying the preprocess flag;
+            # only claim preprocessing in the log when it actually happens.
+            preprocess = getattr(self._loader, "keywords", {}).get(
+                "preprocess", True
             )
+            if preprocess:
+                self._log(
+                    f"Preprocessing {len(self._folders)} folder(s) with "
+                    f"median filter size {self._median_filter_size}..."
+                )
+            else:
+                self._log(
+                    f"Loading {len(self._folders)} folder(s) as loaded "
+                    "(no preprocessing)..."
+                )
             sis = self._loader(
                 self._folders,
                 self._labels,

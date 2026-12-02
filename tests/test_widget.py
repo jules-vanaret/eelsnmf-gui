@@ -1102,7 +1102,7 @@ def test_dm_mode_without_deployment_keeps_manual_settings(qtbot, _isolated_setti
         qtbot.addWidget(widget)
         assert widget._dm_settings.token_path == ""
         assert widget._dm_settings.port == 8522
-        assert "no bridge_config.json" in getattr(widget, "_dm_deploy_hint", "")
+        assert "no bridge config" in getattr(widget, "_dm_deploy_hint", "")
     finally:
         QSettings("eelsnmf-gui", "eelsnmf-gui").clear()
 
@@ -1119,7 +1119,8 @@ def test_dm_saved_registers_import_folder(qtbot, _isolated_settings, tmp_path):
     assert widget.source_folders == [str(import_dir)]
     assert widget._session is not None
     assert widget._session.folders == (str(import_dir),)
-    assert "My SI" in widget.status_label.text()
+    assert widget.status_label.text() == "SI pulled from DM"
+    assert widget.folder_label.text() == "DM: My SI"
     assert widget._dm_pending_import is None
 
 
@@ -1170,6 +1171,23 @@ def test_close_without_connection_skips_shutdown(qtbot, _isolated_settings):
     widget.close()
     assert stub.shutdown_called == 0
     assert stub.close_called == 1
+
+
+def test_close_removes_dm_import_dirs(qtbot, _isolated_settings, tmp_path):
+    """DM pulls are temporary working copies - removed on close."""
+    widget = EELSProcessingWidget(dm_mode=True)
+    qtbot.addWidget(widget)
+    widget._dm = _StubDm(state="disconnected")
+    gone = tmp_path / "imports" / "dm_1"
+    gone.mkdir(parents=True)
+    keep = tmp_path / "unrelated"
+    keep.mkdir()
+    widget._dm_import_dirs = [str(gone)]
+    widget.show()
+    widget.close()
+    assert not gone.exists()
+    assert keep.exists()
+    assert widget._dm_import_dirs == []
 
 
 def test_default_mode_has_no_dm_controls(qtbot, _isolated_settings):

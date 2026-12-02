@@ -273,8 +273,10 @@ def results_to_bundle(
     """Convert a ``ProcessingResult`` into a pydmbridge bundle.
 
     Delivered images (DM dimension order for calibrations):
-      - one 1D image per component: the component spectrum (DM dim 0 = the
-        energy axis), named ``Component k spectrum``;
+      - one 1D image per component: the component spectrum ``G @ W[:, k]``
+        over the energy axis (EELSNMF models ``X ~ G @ W @ H``; the raw
+        ``W`` columns are basis coefficients, not spectra), named
+        ``Component k spectrum``;
       - one 2D image per component: the loading map (DM dim 0/1 = the
         spatial calibration of the pulled SI when known), named
         ``Component k loading``.
@@ -287,7 +289,14 @@ def results_to_bundle(
 
     warnings: List[str] = []
     deco = result.deco
-    spectra = np.asarray(deco.W, dtype=np.float32)
+    if hasattr(deco, "G"):
+        spectra = np.asarray(
+            np.asarray(deco.G) @ np.asarray(deco.W), dtype=np.float32
+        )
+    else:
+        # Decos without a spectral basis (plain SVD-style) degrade to
+        # treating W columns as spectra.
+        spectra = np.asarray(deco.W, dtype=np.float32)
     loadings = np.asarray(deco.H, dtype=np.float32)
     order = getattr(result.images, "order", None)
     if order is not None:
