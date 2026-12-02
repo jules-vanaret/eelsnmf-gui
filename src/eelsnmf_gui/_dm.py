@@ -201,12 +201,15 @@ class DmBridgeAdapter(QObject):
             on_done=self._on_done,
         )
 
-    @staticmethod
-    def _on_done(operation: str, header: Dict[str, Any]) -> None:
+    def _on_done(self, operation: str, header: Dict[str, Any]) -> None:
+        # Bound method emitting on self: a class-level emit
+        # (DmBridgeAdapter.saved.emit) raises on PyQt and the controller's
+        # guarded dispatch swallows it - the GUI would never learn that the
+        # SI was saved. Field-hit 2026-12: "Error: No folder selected".
         if operation == "save_image":
-            DmBridgeAdapter.saved.emit(dict(header))
+            self.saved.emit(dict(header))
         elif operation == "deliver_images":
-            DmBridgeAdapter.delivered.emit(dict(header))
+            self.delivered.emit(dict(header))
 
     def update_settings(self, settings: DmSettings) -> None:
         self.settings = settings

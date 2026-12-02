@@ -1474,6 +1474,7 @@ class EELSProcessingWidget(QWidget):
             else None
         )
         self._dm.saved.connect(self._dm_on_saved)
+        self._dm.delivered.connect(self._dm_on_delivered)
         if self._dm_settings.auto_connect:
             self._dm.test_connection()
 
@@ -1580,7 +1581,15 @@ class EELSProcessingWidget(QWidget):
         for warning in warnings:
             self._logger.warning("[DM] %s", warning)
         source_id = (self._dm_source or {}).get("id")
+        self._set_status("Delivering results to DM...")
         self._dm.deliver(bundle, copy_tags_from=source_id)
+
+    def _dm_on_delivered(self, header: dict):
+        saved = header.get("saved") or []
+        if saved:
+            self._set_status(f"Results delivered to DM ({len(saved)} image(s) in DM)")
+        else:
+            self._set_status("Results delivered to DM")
 
     def _dm_auto_push_toggled(self, checked: bool):
         self._dm_settings.auto_push = bool(checked)

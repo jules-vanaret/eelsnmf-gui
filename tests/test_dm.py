@@ -136,3 +136,34 @@ def test_deploy_configures_gui_autostart(tmp_path):
     assert config["spawn_cmd"][1:4] == ["-m", "eelsnmf_gui.cli", "--dm"]
     assert config["spawn_cmd"][-2:] == ["--dm-dir", str(target)]
     assert len(paths) > 5
+
+
+def test_adapter_done_callback_reaches_instance_slots(qtbot):
+    """on_done must emit on the adapter *instance*: a class-level emit
+    raises on PyQt and is swallowed by the controller's guarded dispatch,
+    so the GUI never learns the SI was saved (field-hit)."""
+    from qtpy.QtCore import QObject
+
+    from eelsnmf_gui._dm import DmBridgeAdapter, DmSettings
+
+    saved, delivered = [], []
+
+    class Recorder(QObject):
+        def __init__(self, adapter):
+            super().__init__()
+            adapter.saved.connect(lambda h: saved.append(h))
+            adapter.delivered.connect(lambda h: delivered.append(h))
+
+    adapter = DmBridgeAdapter(DmSettings())
+    Recorder(adapter)
+    # Drive the callback exactly as the controller does (guarded dispatch):
+    # with the old class-level emit the raise was swallowed and the slots
+    # never fired.
+    adapter._controller._fire(adapter._controller.on_done, "save_image",
+                              {"image_id": 3, "name": "SI"})
+    adapter._controller._fire(adapter._controller.on_done, "deliver_images",
+                              {"delivered": 4})
+    adapter._controller._fire(adapter._controller.on_done, "test_connection", {})
+    assert saved == [{"image_id": 3, "name": "SI"}]
+    assert delivered == [{"delivered": 4}]
+    adapter.close()

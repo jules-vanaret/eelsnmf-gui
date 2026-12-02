@@ -1107,6 +1107,31 @@ def test_dm_mode_without_deployment_keeps_manual_settings(qtbot, _isolated_setti
         QSettings("eelsnmf-gui", "eelsnmf-gui").clear()
 
 
+def test_dm_saved_registers_import_folder(qtbot, _isolated_settings, tmp_path):
+    """A completed save_image must register the import folder exactly like a
+    manual folder selection, so Run processing accepts it (field-hit)."""
+    import_dir = tmp_path / "imports" / "dm_20261201_120000"
+    import_dir.mkdir(parents=True)
+    widget = EELSProcessingWidget(dm_mode=True)
+    qtbot.addWidget(widget)
+    widget._dm_pending_import = str(import_dir)
+    widget._dm_on_saved({"image_id": 7, "name": "My SI", "dims": []})
+    assert widget.source_folders == [str(import_dir)]
+    assert widget._session is not None
+    assert widget._session.folders == (str(import_dir),)
+    assert "My SI" in widget.status_label.text()
+    assert widget._dm_pending_import is None
+
+
+def test_dm_delivered_updates_status(qtbot, _isolated_settings):
+    widget = EELSProcessingWidget(dm_mode=True)
+    qtbot.addWidget(widget)
+    widget._dm_on_delivered({"saved": ["a.dm4", "b.dm4"]})
+    assert "delivered to DM (2" in widget.status_label.text()
+    widget._dm_on_delivered({})
+    assert "delivered to DM" in widget.status_label.text()
+
+
 def test_default_mode_has_no_dm_controls(qtbot, _isolated_settings):
     widget = EELSProcessingWidget()
     qtbot.addWidget(widget)
