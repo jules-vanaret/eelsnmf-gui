@@ -5,7 +5,28 @@ from eelsnmf_gui._preprocess import (
     aggregate_energy,
     common_energy_axis,
     despike_array,
+    _split_eml_entry,
 )
+
+
+def test_split_eml_entry_dual_eels_dump():
+    """Microscope dual-EELS dump: list of per-object signal lists; the last
+    two signals of the first object are (low, core) loss."""
+    adf, ll, cl = object(), object(), object()
+    entry = [[adf, ll, cl]]
+    assert _split_eml_entry(entry) == (ll, cl)
+
+
+def test_split_eml_entry_plain_si_bare():
+    """A plain single-SI dm4 (e.g. saved by DM) loads as a bare signal."""
+    sig = object()
+    assert _split_eml_entry(sig) == (None, sig)
+
+
+def test_split_eml_entry_plain_si_in_list():
+    """Some writers wrap a single signal in a 1-element list."""
+    sig = object()
+    assert _split_eml_entry([sig]) == (None, sig)
 
 
 def test_despike_removes_isolated_spike():

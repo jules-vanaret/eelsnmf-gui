@@ -1132,6 +1132,46 @@ def test_dm_delivered_updates_status(qtbot, _isolated_settings):
     assert "delivered to DM" in widget.status_label.text()
 
 
+class _StubDm:
+    def __init__(self, state="ready"):
+        self.state = state
+        self.is_busy = False
+        self.shutdown_called = 0
+        self.close_called = 0
+
+    def shutdown_remote(self):
+        self.shutdown_called += 1
+        return True
+
+    def close(self):
+        self.close_called += 1
+
+
+def test_close_stops_connected_bridge(qtbot, _isolated_settings):
+    """Closing the GUI politely stops the bridge: it occupies GMS's single
+    Python-script slot (field-hit: 'Cannot run another python script while
+    one running.')."""
+    widget = EELSProcessingWidget(dm_mode=True)
+    qtbot.addWidget(widget)
+    stub = _StubDm(state="ready")
+    widget._dm = stub
+    widget.show()
+    widget.close()
+    assert stub.shutdown_called == 1
+    assert stub.close_called == 1
+
+
+def test_close_without_connection_skips_shutdown(qtbot, _isolated_settings):
+    widget = EELSProcessingWidget(dm_mode=True)
+    qtbot.addWidget(widget)
+    stub = _StubDm(state="disconnected")
+    widget._dm = stub
+    widget.show()
+    widget.close()
+    assert stub.shutdown_called == 0
+    assert stub.close_called == 1
+
+
 def test_default_mode_has_no_dm_controls(qtbot, _isolated_settings):
     widget = EELSProcessingWidget()
     qtbot.addWidget(widget)

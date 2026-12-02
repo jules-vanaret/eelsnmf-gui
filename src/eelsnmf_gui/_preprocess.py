@@ -204,6 +204,24 @@ def _visible_deprecation_warnings() -> tuple:
     return tuple(classes)
 
 
+def _split_eml_entry(entry):
+    """Split one ``EML.load_results`` entry into (low_loss, core_loss).
+
+    Microscope EML dumps (dual EELS) load as a list of per-object signal
+    lists; the last two signals of the first object are (low, core) loss.
+    A plain spectrum image - e.g. the "STEM SI.dm4" saved by
+    DigitalMicrograph - loads as one signal (bare, or inside a 1-element
+    list) and has no low-loss: it is returned as (None, signal).
+    """
+    if isinstance(entry, (list, tuple)):
+        first = entry[0]
+        if isinstance(first, (list, tuple)):
+            ll, cl = first[-2:]
+            return ll, cl
+        return None, first
+    return None, entry
+
+
 def _process_one_eml(args):
     """Preprocess one spectrum image entry (thread-pool worker).
 
@@ -211,18 +229,26 @@ def _process_one_eml(args):
     the SIs are assumed already despiked and ZLP-aligned. Otherwise the SIs
     are ZLP-aligned and despiked with the EML algorithm by default, or with
     the median-based Hampel filter when ``despike_method="hampel"``.
+    Entries without a low-loss signal (single-SI dm4, as saved by DM)
+    cannot be ZLP-aligned; that step is skipped for them.
     """
     from EELSNMF.experimental import EML  # lazy heavy import
 
     key, entry, median_filter_size, preprocess, despike_method = args
 
     # Split low-loss and core-loss signals.
-    ll, cl = entry[0][-2:]
+    ll, cl = _split_eml_entry(entry)
     if not preprocess:
         return key, cl
 
+    if ll is None:
+        warnings.warn(
+            f"No low-loss signal in {key!r} - skipping ZLP alignment "
+            "(single-SI dm4, as saved by DigitalMicrograph)"
+        )
     p = EML.EML_Processing(cl.isig[2:-2], ll)
-    p.zlp_align()
+    if ll is not None:
+        p.zlp_align()
 
     if despike_method == "hampel":
         # Hampel filter for outlier removal, applied per spectrum.
@@ -297,7 +323,7 @@ def load_eml_folders(
         for key in keys:
             entry = si_list[key]
             processed = results[key]
-            unprocessed_cl = entry[0][-1]
+            _, unprocessed_cl = _split_eml_entry(entry)
             axis = processed.axes_manager[-1]
             sis.append(
                 PreprocessedSI(

@@ -3014,6 +3014,13 @@ class EELSProcessingWidget(QWidget):
         self._restore_logging()
         self._cleanup_thread("widget close")
         if self._dm is not None:
+            # Politely stop the DM-side bridge: it occupies GMS's single
+            # Python-script slot, and a bridge left running after the GUI
+            # closed keeps that script window busy ("Cannot run another
+            # python script while one running."). The queued shutdown is
+            # executed by close() before the worker stops.
+            if self._dm.state == "ready" and not self._dm.is_busy:
+                self._dm.shutdown_remote()
             self._dm.close()
         super().closeEvent(event)
 
