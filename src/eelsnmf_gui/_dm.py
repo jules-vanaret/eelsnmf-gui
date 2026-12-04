@@ -11,7 +11,8 @@ This module owns everything DM-specific in eelsnmf-gui:
   deployed bridge folder (``bridge_config.json``).
 - :func:`results_to_bundle` - convert a ``ProcessingResult`` into a
   pydmbridge bundle for delivery (component spectra as 1D images, loading
-  maps as 2D images, energy/spatial calibrations, provenance tags).
+  maps as 2D images, the denoised SI ``G @ W @ H`` as a 3D image,
+  energy/spatial calibrations, provenance tags).
 - :func:`deploy` - one-shot deployment of the remote bridge, configured to
   auto-launch this GUI (``spawn_cmd``) when the bridge starts in GMS.
 
@@ -264,6 +265,25 @@ def _energy_dim_calibration(energy_axis: np.ndarray) -> "Any":
     return DimCalib(origin=float(axis[0]), scale=scale or 1.0, unit="eV")
 
 
+def _denoised_model(deco) -> Optional[np.ndarray]:
+    """Reconstruction ``X ~ G @ W @ H`` as (nch, n_points), or None.
+
+    EELSNMF's ``get_model()`` returns exactly that shape (X itself is
+    ``(nch, n_points)``); decos without it fall back to the explicit
+    product when G/W/H are available."""
+    if hasattr(deco, "get_model"):
+        try:
+            return np.asarray(deco.get_model(), dtype=np.float32)
+        except Exception:
+            return None
+    if hasattr(deco, "G") and hasattr(deco, "W") and hasattr(deco, "H"):
+        return np.asarray(
+            np.asarray(deco.G) @ np.asarray(deco.W) @ np.asarray(deco.H),
+            dtype=np.float32,
+        )
+    return None
+
+
 def results_to_bundle(
     result: Any,
     *,
@@ -279,11 +299,15 @@ def results_to_bundle(
         ``Component k spectrum``;
       - one 2D image per component: the loading map (DM dim 0/1 = the
         spatial calibration of the pulled SI when known), named
-        ``Component k loading``.
+        ``Component k loading``;
+      - one 3D image: the denoised SI ``G @ W @ H`` reshaped to the SI
+        grid (DM dim 0/1 = spatial, dim 2 = energy), named
+        ``Denoised SI``.
 
-    Returns ``(bundle, warnings)``; loading maps are skipped (with a
-    warning) when the deco was computed on masked pixels, since the flat
-    H rows then cannot be folded back to the SI grid.
+    Returns ``(bundle, warnings)``; loading maps and the denoised SI are
+    skipped (with a warning) when the deco was computed on masked pixels
+    or jointly over several SIs, since the flat H rows then cannot be
+    folded back to this SI's grid.
     """
     from pydmbridge.dm import Bundle, DMImage, DimCalib
 
@@ -328,8 +352,9 @@ def results_to_bundle(
         warnings.append("No spatial reference image - loading maps skipped.")
     elif loadings.shape[1] != int(np.prod(spatial_shape)):
         warnings.append(
-            "Decomposition used masked pixels - loading maps cannot be folded "
-            "back to the SI grid and were skipped."
+            "Decomposition used masked pixels - loading maps and the "
+            "denoised SI cannot be folded back to the SI grid and were "
+            "skipped."
         )
     else:
         for k in range(n_comp):
@@ -340,6 +365,22 @@ def results_to_bundle(
                 data=np.ascontiguousarray(loadings[k].reshape(spatial_shape)),
                 dims=list(spatial_dims),
                 tags={"EELSNMF:Component Index": k + 1},
+                show=True,
+            ))
+        model = _denoised_model(deco)
+        if model is None or model.shape[1] != int(np.prod(spatial_shape)):
+            warnings.append("Denoised SI unavailable - skipped.")
+        else:
+            # get_model() is (nch, n_points) in the same row-major pixel
+            # order as the loadings: a plain reshape gives (nch, ny, nx),
+            # the numpy layout whose last axis maps to DM dim 0 (X).
+            images.append(DMImage(
+                name="Denoised SI" + (f" of '{source_name}'" if source_name else ""),
+                key="denoised_si",
+                data=np.ascontiguousarray(
+                    model.reshape((spectra.shape[0],) + spatial_shape)
+                ),
+                dims=list(spatial_dims) + [energy_cal],
                 show=True,
             ))
     bundle = Bundle(

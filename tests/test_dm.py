@@ -22,12 +22,15 @@ from eelsnmf_gui._results import (
 
 def make_result(nch=8, ny=6, nx=8, n_comp=2, order=None):
     W = np.arange(nch * n_comp, dtype=np.float32).reshape(nch, n_comp)
+    H = np.arange(n_comp * ny * nx, dtype=np.float32).reshape(n_comp, ny * nx)
+    model = (2.0 * W) @ H  # G @ W @ H with G = 2*identity
     deco = SimpleNamespace(
         # Spectral basis: 2*identity, so the component spectra G @ W are
         # 2 * W and a regression to raw W columns is caught.
         G=(2.0 * np.eye(nch)).astype(np.float32),
         W=W,
-        H=np.arange(n_comp * ny * nx, dtype=np.float32).reshape(n_comp, ny * nx),
+        H=H,
+        get_model=lambda: model,
         energy_axis=np.linspace(100.0, 107.0, nch),
     )
     original = np.zeros((ny, nx), dtype=np.float32)
@@ -65,8 +68,8 @@ def test_results_to_bundle_maps_spectra_and_loadings():
         ]
     )
     assert warnings == []
-    assert len(bundle.images) == 4
-    spec0, spec1, load0, load1 = bundle.images
+    assert len(bundle.images) == 5
+    spec0, spec1, load0, load1, denoised = bundle.images
     # Component spectra are G @ W columns (= 2 * W here), not raw W.
     np.testing.assert_array_equal(spec0.data, 2.0 * result.deco.W[:, 1])
     np.testing.assert_array_equal(spec1.data, 2.0 * result.deco.W[:, 0])
@@ -75,8 +78,42 @@ def test_results_to_bundle_maps_spectra_and_loadings():
     assert load0.dims[0].scale == 2.0 and load0.dims[0].unit == "nm"
     assert spec0.tags == {"EELSNMF:Component Index": 1}
     assert "My SI" in spec0.name and "My SI" in load1.name
+    # Denoised SI: (nch, n_points) model reshaped to (nch, ny, nx), with
+    # DM dims X, Y (spatial calibration) then energy.
+    np.testing.assert_array_equal(
+        denoised.data, result.deco.get_model().reshape(8, 6, 8)
+    )
+    assert denoised.data.shape == (8, 6, 8)
+    assert [d.unit for d in denoised.dims] == ["nm", "nm", "eV"]
+    assert denoised.dims[0].scale == 2.0 and denoised.dims[2].scale == 1.0
+    assert "My SI" in denoised.name
     wire = bundle.to_wire()
-    assert len(__import__("pydmbridge").dm.Bundle.from_wire(wire).images) == 4
+    assert len(__import__("pydmbridge").dm.Bundle.from_wire(wire).images) == 5
+
+
+def test_results_to_bundle_denoised_fallback_without_get_model():
+    """Without get_model(), the denoised SI falls back to G @ W @ H."""
+    result = make_result()
+    result.deco = SimpleNamespace(
+        G=result.deco.G, W=result.deco.W, H=result.deco.H,
+        energy_axis=result.deco.energy_axis,
+    )
+    bundle, warnings = results_to_bundle(result)
+    assert warnings == []
+    expected = result.deco.G @ result.deco.W @ result.deco.H
+    np.testing.assert_array_equal(bundle.images[-1].data, expected.reshape(8, 6, 8))
+
+
+def test_results_to_bundle_denoised_skipped_without_model():
+    """A deco with neither get_model() nor G gives spectra+loadings only."""
+    result = make_result()
+    result.deco = SimpleNamespace(
+        W=result.deco.W, H=result.deco.H,
+        energy_axis=result.deco.energy_axis,
+    )
+    bundle, warnings = results_to_bundle(result)
+    assert len(bundle.images) == 4  # 2 spectra + 2 loadings
+    assert any("Denoised SI unavailable" in w for w in warnings)
 
 
 def test_results_to_bundle_defaults_to_deco_order():

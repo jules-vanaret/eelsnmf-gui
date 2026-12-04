@@ -82,7 +82,8 @@ Make the deployed folder available to the DM machine, then the user flow is:
    `--pre` the ZLP-alignment step is skipped for them;
 4. process as usual, then **Push results to DM** (component spectra as
    calibrated line plots, loading maps with the SI's spatial calibration,
-   tag tree inherited in-DM via `CopyTagsFrom`).
+   the denoised SI `G @ W @ H` on the SI grid, tag tree inherited in-DM via
+   `CopyTagsFrom`).
 
 Closing the GUI politely stops the bridge, so the GMS script window is free
 again immediately (GMS runs only one Python script at a time). Opening the
